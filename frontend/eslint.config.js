@@ -17,5 +17,9 @@ export default defineConfig([
       globals: globals.browser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
+    rules: {
+      // Context files export a provider plus its hook; that's fine for fast refresh.
+      'react-refresh/only-export-components': ['error', { allowExportNames: ['useAuth', 'useData'] }],
+    },
   },
 ])

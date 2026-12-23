@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect } from "react";
 import {supabase} from '../lib/supabase.js'
 
-export const AuthContext  = createContext();
+const AuthContext = createContext();
 
 export function AuthProvider ({children}){
     const [user, setUser] = useState(null)

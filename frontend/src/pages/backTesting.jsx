@@ -1,9 +1,44 @@
 import { useState } from 'react'
 import { useData } from '../context/dataContext.jsx'
 
-export default function BackTesting(){
-    const { backtests: analysis, scanResults, loading } = useData()
+// WIN green, LOSS red, EXPIRED/pending neutral
+function outcomeClass(outcome) {
+    if (outcome === 'WIN') return 'analysisValue Win'
+    if (outcome === 'LOSS') return 'analysisValue Loss'
+    return 'analysisValue'
+}
+
+// Stats over closed trades. Drawdown = biggest drop in cumulative P&L from a previous high.
+function summarize(trades) {
+    const pls = [...trades]
+        .sort((a, b) => a.exitDate.localeCompare(b.exitDate))
+        .map(t => t.profitLoss || 0)
+    const gains = pls.filter(p => p > 0).reduce((a, b) => a + b, 0)
+    const lossSum = -pls.filter(p => p < 0).reduce((a, b) => a + b, 0)
+
+    let equity = 0, peak = 0, maxDrawdown = 0
+    for (const p of pls) {
+        equity += p
+        peak = Math.max(peak, equity)
+        maxDrawdown = Math.max(maxDrawdown, peak - equity)
+    }
+
+    const total = gains - lossSum
+    return {
+        wins: trades.filter(t => t.outcome === 'WIN').length,
+        losses: trades.filter(t => t.outcome === 'LOSS').length,
+        totalPL: total.toFixed(2),
+        winRate: pls.length ? `${(100 * pls.filter(p => p > 0).length / pls.length).toFixed(1)}%` : '--',
+        avgPL: pls.length ? `$${(total / pls.length).toFixed(2)}` : '--',
+        profitFactor: lossSum > 0 ? (gains / lossSum).toFixed(2) : '--',
+        maxDrawdown: `$${maxDrawdown.toFixed(2)}`,
+    }
+}
+
+export default function Analysis(){
+    const { backtests, scanResults, loading, error } = useData()
     const [activeTab, setActiveTab] = useState('backtests')
+    const isLive = activeTab === 'live'
 
     const groupedByDate = scanResults.reduce((acc, signal) => {
         if (!acc[signal.date]) acc[signal.date] = []
@@ -11,18 +46,16 @@ export default function BackTesting(){
         return acc
     }, {})
 
-    const resolvedTrades = analysis.filter(t => t.outcome !== 'OPEN')
-
-    const totalTrades = activeTab === 'live' ? scanResults.length : resolvedTrades.length
-    const wins = activeTab === 'live' ? '--' : resolvedTrades.filter(t => t.outcome === 'WIN').length
-    const losses = activeTab === 'live' ? '--' : resolvedTrades.filter(t => t.outcome === 'LOSS').length
-    const totalPL = activeTab === 'live' ? '--' : resolvedTrades.reduce((sum, t) => sum + (t.profitLoss || 0), 0).toFixed(2)
+    const resolvedBacktests = backtests.filter(t => t.outcome !== 'OPEN')
+    const resolvedLive = scanResults.filter(s => s.outcome)
+    const { wins, losses, totalPL, winRate, avgPL, profitFactor, maxDrawdown } = summarize(isLive ? resolvedLive : resolvedBacktests)
+    const totalTrades = isLive ? scanResults.length : resolvedBacktests.length
 
     return(
         <main>
             <div className='summary'>
                 <div className='summaryCard totalTrades'>
-                    <div className='summaryLabel'>{activeTab === 'live' ? 'Total Signals' : 'Total Trades'}</div>
+                    <div className='summaryLabel'>{isLive ? 'Total Signals' : 'Total Trades'}</div>
                     <div className='summaryValue'>{totalTrades}</div>
                 </div>
                 <div className='summaryCard wins'>
@@ -34,21 +67,39 @@ export default function BackTesting(){
                     <div className='summaryValue'>{losses}</div>
                 </div>
                 <div className='summaryCard pnl'>
-                    <div className='summaryLabel'>Total P&L</div>
-                    <div className='summaryValue'>{activeTab === 'live' ? '--' : `$${totalPL}`}</div>
+                    <div className='summaryLabel'>{isLive ? 'Resolved P&L' : 'Total P&L'}</div>
+                    <div className='summaryValue'>${totalPL}</div>
+                </div>
+            </div>
+            <div className='summary'>
+                <div className='summaryCard totalTrades'>
+                    <div className='summaryLabel'>Win Rate</div>
+                    <div className='summaryValue'>{winRate}</div>
+                </div>
+                <div className='summaryCard totalTrades'>
+                    <div className='summaryLabel'>Avg / Trade</div>
+                    <div className='summaryValue'>{avgPL}</div>
+                </div>
+                <div className='summaryCard totalTrades'>
+                    <div className='summaryLabel'>Profit Factor</div>
+                    <div className='summaryValue'>{profitFactor}</div>
+                </div>
+                <div className='summaryCard totalTrades'>
+                    <div className='summaryLabel'>Max Drawdown</div>
+                    <div className='summaryValue'>{maxDrawdown}</div>
                 </div>
             </div>
 
             <div className='analysisContainer'>
                 <div className='tabBar'>
                     <button
-                        className={`tabButton ${activeTab === 'backtests' ? 'tabActive' : ''}`}
+                        className={`tabButton ${!isLive ? 'tabActive' : ''}`}
                         onClick={() => setActiveTab('backtests')}
                     >
                         Backtests
                     </button>
                     <button
-                        className={`tabButton ${activeTab === 'live' ? 'tabActive' : ''}`}
+                        className={`tabButton ${isLive ? 'tabActive' : ''}`}
                         onClick={() => setActiveTab('live')}
                     >
                         Live Results
@@ -57,7 +108,9 @@ export default function BackTesting(){
 
                 {loading ? (
                     <div className='loadingContainer'><div className='spinner' /></div>
-                ) : activeTab === 'live' ? (
+                ) : error ? (
+                    <p className='noData'>{error}</p>
+                ) : isLive ? (
                     Object.keys(groupedByDate).length === 0 ? (
                         <p className='noData'>No scan results yet</p>
                     ) : (
@@ -86,8 +139,12 @@ export default function BackTesting(){
                                             <span className='analysisValue'>{signal.shares}</span>
                                         </div>
                                         <div className='analysisField'>
+                                            <span className='analysisLabel'>Fill</span>
+                                            <span className='analysisValue'>{signal.fillPrice ? `$${signal.fillPrice}` : '--'}</span>
+                                        </div>
+                                        <div className='analysisField'>
                                             <span className='analysisLabel'>P&L</span>
-                                            <span className={signal.outcome === 'WIN' ? 'analysisValue Win' : signal.outcome === 'LOSS' ? 'analysisValue Loss' : 'analysisValue'}>
+                                            <span className={outcomeClass(signal.outcome)}>
                                                 {signal.outcome ? `$${signal.profitLoss}` : 'Pending'}
                                             </span>
                                         </div>
@@ -96,7 +153,9 @@ export default function BackTesting(){
                             </div>
                         ))
                     )
-                ) : resolvedTrades.map(trade => (
+                ) : resolvedBacktests.length === 0 ? (
+                    <p className='noData'>No backtest trades for the current settings</p>
+                ) : resolvedBacktests.map(trade => (
                     <div className='analysis' key={trade.ticker + trade.entryDate}>
                         <div className='analysisField'>
                             <span className='analysisTicker'>{trade.ticker}</span>
@@ -106,8 +165,12 @@ export default function BackTesting(){
                             <span className='analysisValue'>{trade.entryDate}</span>
                         </div>
                         <div className='analysisField'>
-                            <span className='analysisLabel'>Entry</span>
+                            <span className='analysisLabel'>Signal</span>
                             <span className='analysisValue'>${trade.entry}</span>
+                        </div>
+                        <div className='analysisField'>
+                            <span className='analysisLabel'>Fill</span>
+                            <span className='analysisValue'>${trade.fillPrice}</span>
                         </div>
                         <div className='analysisField'>
                             <span className='analysisLabel'>Stop</span>
@@ -131,7 +194,7 @@ export default function BackTesting(){
                         </div>
                         <div className='analysisField'>
                             <span className='analysisLabel'>Outcome</span>
-                            <span className={trade.outcome === 'WIN' ? 'analysisValue Win' : 'analysisValue Loss'}>{trade.outcome}</span>
+                            <span className={outcomeClass(trade.outcome)}>{trade.outcome}</span>
                         </div>
                         <div className='analysisField'>
                             <span className='analysisLabel'>P&L</span>
@@ -139,7 +202,7 @@ export default function BackTesting(){
                         </div>
                     </div>
                 ))}
-                </div>
+            </div>
         </main>
     )
 }

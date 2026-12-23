@@ -7,10 +7,15 @@ A full-stack swing trading signal generator with automated scanning, backtesting
 SwingSight scans a watchlist of stocks using technical analysis to identify swing trade setups. It runs on a schedule, tracks trade outcomes automatically, and provides a web dashboard for monitoring signals and portfolio performance.
 
 **Strategy logic:**
-- Long entry when price > 50-day MA > 200-day MA (confirmed uptrend)
-- Entry triggered after a short-term pullback without breaking recent support
-- Position sizing based on configurable risk per trade
-- Exits: target hit (WIN), stop hit (LOSS), or 21-day expiration (EXPIRED)
+- Uptrend: price > 50-day MA > 200-day MA
+- Pullback: RSI(2) at or below 10 (deep short-term dip)
+- Market filter: no new buys while SPY is below its 200-day MA
+- Earnings filter: skip tickers that report earnings during the holding window
+- Stop at the lowest low of the last 7 days, but at least 1× ATR(14) below entry; target at 2× the risk
+- Whole-share position sizing based on risk per trade, capped at the account balance; max open trades enforced (lowest RSI first), one open signal per ticker
+- Signals are bought at the next day's open; exits: target hit (WIN), stop hit (LOSS), or 21-day expiration (EXPIRED)
+
+All filters can be changed or turned off in the settings modal.
 
 ---
 
@@ -20,16 +25,16 @@ SwingSight scans a watchlist of stocks using technical analysis to identify swin
 |---|---|
 | Frontend | React 19, Vite, React Router, Recharts |
 | Auth | Supabase (email/password + Google OAuth) |
-| Backend | FastAPI, APScheduler, yfinance, pandas-ta |
+| Backend | FastAPI, APScheduler, yfinance, pandas |
 | Database | SQLite (trade signals, config, balance history) |
 
 ---
 
 ## Features
 
-- **Automated scanning** — runs every Monday & Wednesday at 4 PM ET via APScheduler
-- **Backtesting engine** — simulates strategy over historical data with full P&L tracking
-- **Trade resolution** — daily job at 5 PM ET that closes open trades and records WIN/LOSS/EXPIRED outcomes
+- **Automated scanning** — runs every Monday & Wednesday at 4:30 PM ET via APScheduler
+- **Backtesting engine** — replays your saved settings on every Mon/Wed scan over the last 10 years, with win rate, profit factor and max drawdown
+- **Trade resolution** — weekday job at 5 PM ET that closes open trades and records WIN/LOSS/EXPIRED outcomes
 - **Configurable strategy** — adjust account balance, risk %, reward:risk ratio, MA periods, and pullback window from the UI
 - **Portfolio chart** — line chart of account balance over time
 - **Protected routes** — all pages require authentication
@@ -52,10 +57,9 @@ SwingSight/
     ├── scanner.py             # Live signal detection
     ├── backtest.py            # Historical simulation engine
     ├── resolver.py            # Trade outcome resolution
-    ├── config.py              # Live strategy parameters
-    ├── backtestConfig.py      # Backtest parameters
+    ├── config.py              # Default strategy settings + backtest window
     └── data/
-        └── trades.db          # SQLite database
+        └── trades.db          # SQLite database (created on first run, not committed)
 ```
 
 ---
@@ -104,14 +108,13 @@ The app will be available at `http://localhost:5173`.
 
 | Method | Route | Description |
 |---|---|---|
-| `GET` | `/api/scans` | Run a live scan and return today's signals |
+| `POST` | `/api/scans` | Run a live scan now and save today's signals |
 | `GET` | `/api/scan-results` | Fetch all historical scan results |
 | `POST` | `/api/resolve` | Trigger outcome resolution for pending trades |
 | `GET` | `/api/backtests` | Run and return backtest results |
 | `GET` | `/api/config` | Get current strategy configuration |
-| `POST` | `/api/config` | Update strategy parameters |
+| `POST` | `/api/config` | Update strategy parameters (records a balance point if the balance changed) |
 | `GET` | `/api/balance` | Get balance history |
-| `POST` | `/api/balance` | Record a new balance snapshot |
 
 ---
 
@@ -124,10 +127,13 @@ The app will be available at `http://localhost:5173`.
 | Reward:risk ratio | 2.0 |
 | Short MA | 50-day |
 | Long MA | 200-day |
-| Pullback window | 7 days |
+| Pullback (RSI(2) max) | 10 |
+| Stop window / ATR floor | 7 days / 1× ATR(14) |
+| Market filter (SPY > 200 MA) | On |
+| Skip earnings | On |
 | Trade expiration | 21 days |
 
-The watchlist includes 22 large-cap and sector tickers: AAPL, MSFT, GOOGL, AMZN, META, NVDA, AMD, XOM, CVX, TSLA, DIS, NFLX, SPY, COST, QBTS, SNDK, AVGO, SNOW, TSM, NOK, VST.
+The watchlist includes 21 large-cap and sector tickers: AAPL, MSFT, GOOGL, AMZN, META, NVDA, AMD, XOM, CVX, TSLA, DIS, NFLX, SPY, COST, QBTS, SNDK, AVGO, SNOW, TSM, NOK, VST.
 
 ---
 

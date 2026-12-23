@@ -303,8 +303,21 @@ main {
     padding: 4px 0;
 }
 
+.modalField input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    accent-color: #b482ff;
+    cursor: pointer;
+}
+
 .modalField input:focus {
     border-bottom-color: rgba(180, 130, 255, 0.8);
+}
+
+.modalError {
+    color: #ff6b6b;
+    font-size: 13px;
+    margin-bottom: 24px;
 }
 
 .modalButtons {
@@ -630,6 +643,10 @@ main {
     display: flex;
     gap: 12px;
     margin: 20px 20px 0px 20px;
+}
+
+.summary + .summary {
+    margin-top: 12px;
 }
 
 .summaryCard {

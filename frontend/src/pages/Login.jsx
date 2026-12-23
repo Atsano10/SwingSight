@@ -8,7 +8,9 @@ export default function LogIn(){
     const [password, setPassword] = useState('')
     const navigate = useNavigate()
 
-    async function handleLogin(){
+    // A <form> with onSubmit means pressing Enter logs in, and `required` is enforced.
+    async function handleLogin(e){
+        e.preventDefault()
         const {error} = await supabase.auth.signInWithPassword({email, password})
         if(error) alert(error.message)
         else
@@ -27,13 +29,13 @@ export default function LogIn(){
                     <h1>Analyze swing trades.</h1>
                     <p className='loginTagline'>Scan your watchlist for swing trade setups using moving average crossovers and pullback detection.</p>
                 </div>
-                <div className='formPanel'>
+                <form className='formPanel' onSubmit={handleLogin}>
                     <div className='welcomeHeading'>Welcome Back</div>
                     <div className='formContainer'>
                         <p className='formSubtitle'>Log in to your account</p>
                         <div className='inputGroup'>
                             <label className='inputLabel' htmlFor='email'>Email</label>
-                            <input className='inputField' type="email" id='email' placeholder="your@email.com"  value = {email} 
+                            <input className='inputField' type="email" id='email' placeholder="your@email.com"  value = {email}
                             onChange = {(e) => setEmail(e.target.value)} required/>
                         </div>
                         <div className='inputGroup'>
@@ -42,11 +44,11 @@ export default function LogIn(){
                             onChange = {(e) => setPassword(e.target.value)} required/>
                         </div>
                     </div>
-                    <button className='mainButton' onClick = {handleLogin}>Log In</button>
+                    <button className='mainButton' type='submit'>Log In</button>
                     <div className="breaker"><span>or</span></div>
-                    <button className='subButtons' onClick = {() => navigate('/signup')}>Sign Up</button>
-                    <button className='subButtons' onClick={handleGoogleLogin} ><FcGoogle size={18} /></button>
-                </div>
+                    <button className='subButtons' type='button' onClick = {() => navigate('/signup')}>Sign Up</button>
+                    <button className='subButtons' type='button' onClick={handleGoogleLogin} ><FcGoogle size={18} /></button>
+                </form>
             </div>
         </div>
     )

@@ -1,151 +1,92 @@
-import yfinance as yf
 import pandas as pd
-from backtestConfig import (
-    watchlist, maShort, maLong, pullbackDays,
-    accountBalance, riskPerTrade, minRewardRisk,
-    tradeExpirationDays, startMonthsBack, endMonthsBack,
+
+from config import BACKTEST_MONTHS, DEFAULT_CONFIG, MARKET_TICKER
+from resolver import check_outcome
+from scanner import (
+    add_indicators, download, earnings_dates, has_earnings_soon,
+    market_uptrend, pick_signals, setup_from_row, ticker_candles,
 )
 
 
-def _apply_indicators(df):
-    df[f"ma{maShort}"] = df["Close"].rolling(window=maShort).mean()
-    df[f"ma{maLong}"] = df["Close"].rolling(window=maLong).mean()
-    return df
+def run_backtest(config, months=BACKTEST_MONTHS):
+    """
+    Replay the live process: scan every Monday and Wednesday over the last `months`,
+    with the same filters, sizing, max-open-trades rule, and next-day-open fills.
+    """
+    window_start = pd.Timestamp.today().normalize() - pd.DateOffset(months=months)
+    # Extra history before the window so the long MA is ready on day one.
+    data_start = window_start - pd.DateOffset(years=2)
 
-
-def _is_uptrend(df):
-    latest = df.iloc[-1]
-    return (
-        latest["Close"] > latest[f"ma{maShort}"] and
-        latest[f"ma{maShort}"] > latest[f"ma{maLong}"]
-    )
-
-
-def _is_pullback(df):
-    recent = df["Close"].iloc[-pullbackDays:]
-    return recent.iloc[-1] < recent.iloc[0]
-
-
-def _calc_position_size(entry_price, stop_price):
-    risk_amount = accountBalance * riskPerTrade
-    risk_per_share = entry_price - stop_price
-    if risk_per_share <= 0:
-        return 0
-    return round(risk_amount / risk_per_share, 2)
-
-
-def _scan_at_date(bulk_data, scan_date, months_back):
-    ideas = []
-    for ticker in watchlist:
-        try:
-            if ticker not in bulk_data.columns.get_level_values(0):
-                continue
-            df = bulk_data[ticker].copy()
-            df.dropna(inplace=True)
-            df = df[df.index <= scan_date].copy()
-            if df.empty or len(df) < maLong:
-                continue
-            df = _apply_indicators(df)
-            df.dropna(inplace=True)
-            if not _is_uptrend(df):
-                continue
-            if not _is_pullback(df):
-                continue
-
-            latest = df.iloc[-1]
-            entry = round(float(latest["Close"]), 2)
-            stop = round(float(df["Low"].iloc[-pullbackDays:].min()), 2)
-            risk_per_share = entry - stop
-            target = round(entry + (risk_per_share * minRewardRisk), 2)
-            shares = _calc_position_size(entry, stop)
-
-            ideas.append({
-                "monthsBack": months_back,
-                "ticker": ticker,
-                "entryDate": str(latest.name.date()),
-                "entry": entry,
-                "stop": stop,
-                "target": target,
-                "shares": shares,
-            })
-        except Exception as e:
-            print(f"Error scanning {ticker}: {e}")
-    return ideas
-
-
-def _check_outcome(bulk_data, ticker, trade):
-    df = bulk_data[ticker].copy()
-    df.dropna(inplace=True)
-
-    entry_date = pd.Timestamp(trade["entryDate"])
-    future = df[df.index > entry_date].head(tradeExpirationDays)
-
-    if future.empty:
-        return {"exitDate": None, "exitPrice": None, "outcome": "OPEN", "profitLoss": 0}
-
-    for date, candle in future.iterrows():
-        if candle["Low"] <= trade["stop"]:
-            exit_price = trade["stop"]
-            outcome = "LOSS"
-            break
-        if candle["High"] >= trade["target"]:
-            exit_price = trade["target"]
-            outcome = "WIN"
-            break
-    else:
-        if len(future) < tradeExpirationDays:
-            return {"exitDate": None, "exitPrice": None, "outcome": "OPEN", "profitLoss": 0}
-        last = future.iloc[-1]
-        date = future.index[-1]
-        exit_price = float(last["Close"])
-        outcome = "EXPIRED"
-
-    profit_loss = (exit_price - trade["entry"]) * trade["shares"]
-    return {
-        "exitDate": str(date.date()),
-        "exitPrice": round(exit_price, 2),
-        "outcome": outcome,
-        "profitLoss": round(profit_loss, 2),
-    }
-
-
-def run_backtest():
-    print("Downloading data from Yahoo Finance...")
-    bulk_data = yf.download(
-        tickers=watchlist,
-        period="2y",
-        interval="1d",
-        group_by="ticker",
-        progress=False,
-        auto_adjust=False,
-    )
+    print(f"Downloading data from Yahoo Finance since {data_start.date()}...")
+    bulk_data = download(list(config["watchlist"]) + [MARKET_TICKER], start=data_start.date().isoformat())
     if bulk_data.empty:
         return []
 
-    all_trades = []
-    for months_back in range(startMonthsBack, endMonthsBack - 1, -1):
-        scan_date = pd.Timestamp.today() - pd.DateOffset(months=months_back)
-        print(f"Testing scan from {months_back} months back: {scan_date.date()}")
-        ideas = _scan_at_date(bulk_data, scan_date, months_back)
-        for trade in ideas:
-            outcome = _check_outcome(bulk_data, trade["ticker"], trade)
-            all_trades.append({**trade, **outcome})
+    # Indicators computed once per ticker; each row only uses past data, so no peeking ahead.
+    candles, indicators, earnings = {}, {}, {}
+    for ticker in config["watchlist"]:
+        df = ticker_candles(bulk_data, ticker)
+        if df is None:
+            continue
+        candles[ticker] = df
+        indicators[ticker] = add_indicators(df, config)
+        if config["avoidEarnings"]:
+            earnings[ticker] = earnings_dates(ticker)
 
-    return all_trades
+    market = market_uptrend(bulk_data)
+    trading_days = ticker_candles(bulk_data, MARKET_TICKER).index
+    scan_dates = [d for d in trading_days if d >= window_start and d.weekday() in (0, 2)]  # Mon, Wed
+
+    trades = []
+    for scan_date in scan_dates:
+        if config["useMarketFilter"] and not market.get(scan_date, False):
+            continue
+
+        # A trade takes a slot from its signal date until it exits (or forever if still open).
+        open_trades = [t for t in trades if t["exitDate"] is None or pd.Timestamp(t["exitDate"]) > scan_date]
+        slots = config["maxOpenTrades"] - len(open_trades)
+        if slots <= 0:
+            continue
+        open_tickers = {t["ticker"] for t in open_trades}
+
+        candidates = []
+        for ticker, ind in indicators.items():
+            if ticker in open_tickers or scan_date not in ind.index:
+                continue
+            setup = setup_from_row(ind.loc[scan_date], config)
+            if not setup:
+                continue
+            if config["avoidEarnings"] and has_earnings_soon(earnings[ticker], scan_date):
+                continue
+            candidates.append({"ticker": ticker, "entryDate": str(scan_date.date()), **setup})
+
+        for trade in pick_signals(candidates, slots):
+            result = check_outcome(
+                candles[trade["ticker"]], scan_date, trade["stop"], trade["target"], trade["shares"],
+            ) or {"outcome": "OPEN", "fillPrice": None, "exitDate": None, "exitPrice": None, "profitLoss": 0}
+            trades.append({**trade, **result})
+
+    trades.sort(key=lambda t: t["entryDate"], reverse=True)
+    return trades
+
+
+def summarize(trades):
+    df = pd.DataFrame([t for t in trades if t["outcome"] != "OPEN"])
+    if df.empty:
+        return "No closed trades."
+    pl = df.sort_values("exitDate")["profitLoss"]
+    equity = pl.cumsum()
+    max_dd = (equity.cummax().clip(lower=0) - equity).max()
+    gains, losses = pl[pl > 0].sum(), -pl[pl < 0].sum()
+    counts = df["outcome"].value_counts()
+    return (
+        f"Trades: {len(df)}  " + "  ".join(f"{k}: {counts.get(k, 0)}" for k in ["WIN", "LOSS", "EXPIRED"]) + "\n"
+        f"Win rate: {(pl > 0).mean():.1%}  Avg/trade: ${pl.mean():.2f}  "
+        f"Profit factor: {gains / losses if losses else float('inf'):.2f}\n"
+        f"Total P/L: ${pl.sum():.2f}  Max drawdown: ${max_dd:.2f}"
+    )
 
 
 if __name__ == "__main__":
-    results = run_backtest()
-    if not results:
-        print("No backtest results found.")
-    else:
-        df = pd.DataFrame(results)
-        print(df.to_string(index=False))
-        wins = len(df[df["outcome"] == "WIN"])
-        losses = len(df[df["outcome"] == "LOSS"])
-        expired = len(df[df["outcome"] == "EXPIRED"])
-        open_t = len(df[df["outcome"] == "OPEN"])
-        total_pl = round(df["profitLoss"].sum(), 2)
-        print(f"\nBacktest summary")
-        print(f"Wins: {wins}  Losses: {losses}  Expired: {expired}  Open: {open_t}")
-        print(f"Total P/L: ${total_pl}")
+    results = run_backtest(DEFAULT_CONFIG)
+    print(summarize(results))

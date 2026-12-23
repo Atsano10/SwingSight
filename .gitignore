@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .env
 *.DS_Store
+# Local data
+swing_trader/data/*.db
+node_modules/
