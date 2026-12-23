@@ -1,0 +1,2 @@
+# Render installs from this path; the real list lives in swing_trader/requirements.txt
+-r ../requirements.txt
